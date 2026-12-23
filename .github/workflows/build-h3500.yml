@@ -1,0 +1,69 @@
+name: Build H3500 VST3 (macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/build-h3500.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Get plugin source (the exact commit that was reviewed)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: Tranilaudio/H3500_plugin
+          ref: 50a55507426ca51ba8b710bb40f08561e70ee477
+          path: src
+          persist-credentials: false
+
+      - name: Get JUCE 8.0.17-security (pinned commit)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: juce-framework/JUCE
+          ref: dabd5ad13cd869cba41046947fffc8e5ce5cd662
+          path: juce
+          persist-credentials: false
+
+      - name: Remove the unused WebAssembly blob and Google Fonts links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("src/plugin/resources/H3500_editor.html")
+          s = p.read_text(encoding="utf-8")
+          s, n = re.subn(r'const WASM_B64 = "[A-Za-z0-9+/=]*"', 'const WASM_B64 = ""', s)
+          assert n == 1, "WebAssembly blob not found"
+          s, n = re.subn(r'<link\b[^>]*fonts\.(googleapis|gstatic)\.com[^>]*>', '', s)
+          assert n >= 1 and "fonts.googleapis" not in s and "fonts.gstatic" not in s, "font links not removed"
+          p.write_text(s, encoding="utf-8")
+          PY
+
+      - name: Build universal VST3 (Apple Silicon and Intel)
+        run: |
+          cmake -S src/plugin -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE="$GITHUB_WORKSPACE/juce"
+          cmake --build build --config Release --target H3500_VST3 -j 4
+
+      - name: Sign (ad hoc), check and zip
+        run: |
+          V="build/H3500_artefacts/Release/VST3/H3500 compatible.vst3"
+          codesign --force --deep --sign - "$V"
+          codesign --verify --deep --strict "$V"
+          lipo -archs "$V/Contents/MacOS/"*
+          otool -L "$V/Contents/MacOS/"*
+          mkdir out
+          ditto -c -k --keepParent "$V" out/H3500-compatible-0.2.1-VST3-macOS.zip
+          (cd out && shasum -a 256 *.zip | tee SHA256.txt)
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: H3500-VST3-macOS
+          path: out/
+          if-no-files-found: error
