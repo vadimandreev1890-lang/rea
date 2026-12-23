@@ -1,4 +1,4 @@
-name: Build H3500 VST3 (macOS)
+name: Build H3500 original (macOS)
 
 on:
   workflow_dispatch:
@@ -29,41 +29,31 @@ jobs:
           path: juce
           persist-credentials: false
 
-      - name: Remove the unused WebAssembly blob and Google Fonts links
+      - name: Check the source is unmodified
         run: |
-          python3 - <<'PY'
-          import pathlib, re
-          p = pathlib.Path("src/plugin/resources/H3500_editor.html")
-          s = p.read_text(encoding="utf-8")
-          s, n = re.subn(r'const WASM_B64 = "[A-Za-z0-9+/=]*"', 'const WASM_B64 = ""', s)
-          assert n == 1, "WebAssembly blob not found"
-          s, n = re.subn(r'<link\b[^>]*fonts\.(googleapis|gstatic)\.com[^>]*>', '', s)
-          assert n >= 1 and "fonts.googleapis" not in s and "fonts.gstatic" not in s, "font links not removed"
-          p.write_text(s, encoding="utf-8")
-          PY
+          test "$(git -C src rev-parse HEAD)" = 50a55507426ca51ba8b710bb40f08561e70ee477
+          test -z "$(git -C src status --porcelain)"
 
-      - name: Build universal VST3 (Apple Silicon and Intel)
+      - name: Build universal AU and VST3 (same commands as the author's BUILD.md)
+        working-directory: src
         run: |
-          cmake -S src/plugin -B build \
-            -DCMAKE_BUILD_TYPE=Release \
+          cmake -S plugin -B build-universal \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DFETCHCONTENT_SOURCE_DIR_JUCE="$GITHUB_WORKSPACE/juce"
-          cmake --build build --config Release --target H3500_VST3 -j 4
+          cmake --build build-universal --config Release --target H3500_AU H3500_VST3 -j 4
 
-      - name: Sign (ad hoc), check and zip
+      - name: Make the installer with the author's script
+        working-directory: src
         run: |
-          V="build/H3500_artefacts/Release/VST3/H3500 compatible.vst3"
-          codesign --force --deep --sign - "$V"
-          codesign --verify --deep --strict "$V"
-          lipo -archs "$V/Contents/MacOS/"*
-          otool -L "$V/Contents/MacOS/"*
-          mkdir out
-          ditto -c -k --keepParent "$V" out/H3500-compatible-0.2.1-VST3-macOS.zip
-          (cd out && shasum -a 256 *.zip | tee SHA256.txt)
+          mkdir -p "$HOME/Desktop"
+          bash plugin/make_installer.sh
+          mkdir "$GITHUB_WORKSPACE/out"
+          cp "$HOME/Desktop/H3500-compatible-0.2.1.pkg" "$GITHUB_WORKSPACE/out/"
+          cd "$GITHUB_WORKSPACE/out" && shasum -a 256 *.pkg | tee SHA256.txt
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: H3500-VST3-macOS
+          name: H3500-original-installer
           path: out/
           if-no-files-found: error
