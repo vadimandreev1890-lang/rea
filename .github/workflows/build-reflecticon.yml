@@ -1,0 +1,68 @@
+name: Build Reflecticon H3000 and RMX16 VST3 (macOS arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/build-reflecticon.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Get the plugin source (the exact commit that was reviewed)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: joelanders/reflecticon
+          ref: 28aa8e342880ed98f3394f356a8bb8fbca713a44
+          path: src
+          persist-credentials: false
+
+      - name: Get JUCE 8.0.14 (the version the author uses, pinned commit)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: juce-framework/JUCE
+          ref: 2cdfca8feb300fb424002ba2c2751569e5bacb64
+          path: juce
+          persist-credentials: false
+
+      - name: Check the source is unmodified
+        run: |
+          test "$(git -C src rev-parse HEAD)" = 28aa8e342880ed98f3394f356a8bb8fbca713a44
+          test -z "$(git -C src status --porcelain)"
+
+      - name: Build the two VST3s
+        working-directory: src
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE="$GITHUB_WORKSPACE/juce"
+          cmake --build build --config Release --target h3000_VST3 rmx16_VST3 -j 4
+
+      - name: Check and zip
+        run: |
+          mkdir out
+          for n in ReflecticonH3000 ReflecticonRMX16; do
+            P=$(find src/build -type d -name "$n.vst3" | head -1)
+            test -n "$P"
+            BIN="$P/Contents/MacOS/$n"
+            codesign --verify --deep --strict --verbose=2 "$P"
+            test "$(lipo -archs "$BIN")" = arm64
+            m=$(vtool -arch arm64 -show-build "$BIN" | awk '$1=="minos"{print $2}')
+            echo "$n minimum macOS: $m"
+            test "$m" = 11.0
+            echo "Libraries it links to:"; otool -L "$BIN"
+            ditto -c -k --keepParent "$P" "out/$n-VST3-macOS-arm64.zip"
+          done
+          cd out && shasum -a 256 *.zip | tee SHA256.txt
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Reflecticon-H3000-RMX16-VST3
+          path: out/
+          if-no-files-found: error
