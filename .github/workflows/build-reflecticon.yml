@@ -10,8 +10,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, archs: "arm64", label: arm64 }
+          - { runner: macos-15, archs: "arm64", label: arm64-macos15 }
+          - { runner: macos-15-intel, archs: "arm64;x86_64", label: universal }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - name: Get the plugin source (the exact commit that was reviewed)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -38,7 +45,7 @@ jobs:
         working-directory: src
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.archs }}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
             -DFETCHCONTENT_SOURCE_DIR_JUCE="$GITHUB_WORKSPACE/juce"
           cmake --build build --config Release --target h3000_VST3 rmx16_VST3 -j 4
@@ -51,18 +58,20 @@ jobs:
             test -n "$P"
             BIN="$P/Contents/MacOS/$n"
             codesign --verify --deep --strict --verbose=2 "$P"
-            test "$(lipo -archs "$BIN")" = arm64
-            m=$(vtool -arch arm64 -show-build "$BIN" | awk '$1=="minos"{print $2}')
-            echo "$n minimum macOS: $m"
-            test "$m" = 11.0
+            for a in $(echo "${{ matrix.archs }}" | tr ';' ' '); do
+              lipo "$BIN" -verify_arch $a
+              m=$(vtool -arch $a -show-build "$BIN" | awk '$1=="minos"{print $2}')
+              echo "$n $a minimum macOS: $m"
+              test "$m" = 11.0
+            done
             echo "Libraries it links to:"; otool -L "$BIN"
-            ditto -c -k --keepParent "$P" "out/$n-VST3-macOS-arm64.zip"
+            ditto -c -k --keepParent "$P" "out/$n-VST3-macOS-${{ matrix.label }}.zip"
           done
           cd out && shasum -a 256 *.zip | tee SHA256.txt
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Reflecticon-H3000-RMX16-VST3
+          name: Reflecticon-H3000-RMX16-VST3-${{ matrix.label }}
           path: out/
           if-no-files-found: error
