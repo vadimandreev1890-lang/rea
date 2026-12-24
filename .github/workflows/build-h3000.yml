@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 60
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     steps:
       - name: Get Lemus source (the exact commit that was reviewed) and its JUCE submodule
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
