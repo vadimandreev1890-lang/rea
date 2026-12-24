@@ -1,0 +1,63 @@
+name: Build Lemus H3000 VST3 (macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/build-h3000.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Get Lemus source (the exact commit that was reviewed) and its JUCE submodule
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: lemus-dev/lemus
+          ref: 80d60cd3c5f22d78b7db9f125845f4a0386767b1
+          submodules: true
+          path: src
+          persist-credentials: false
+
+      - name: Check the source is unmodified
+        run: |
+          test "$(git -C src rev-parse HEAD)" = 80d60cd3c5f22d78b7db9f125845f4a0386767b1
+          test "$(git -C src/third_party/JUCE rev-parse HEAD)" = 91ad83ae34a81e0833b1a2b0866f54846370ae53
+          test -z "$(git -C src status --porcelain)"
+
+      - name: Build universal VST3 (H3000 only)
+        working-directory: src
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DLEMUS_MACHINES=h3000 -DLEMUS_TOOLS=OFF -DLEMUS_COPY_PLUGINS=OFF \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build --config Release --target plugin_h3000_VST3 -j 4
+
+      - name: Sign, check and zip
+        run: |
+          P=$(find src/build -type d -name ev-fx-3000.vst3 | head -1)
+          test -n "$P"
+          BIN="$P/Contents/MacOS/ev-fx-3000"
+          codesign --force --deep --sign - "$P"
+          codesign --verify --deep --strict --verbose=2 "$P"
+          lipo "$BIN" -verify_arch arm64 x86_64
+          for a in arm64 x86_64; do
+            m=$(vtool -arch $a -show-build "$BIN" | awk '$1=="minos"{print $2}')
+            echo "$a minimum macOS: $m"
+            test "$m" = 11.0
+          done
+          echo "Libraries it links to:"; otool -L "$BIN"
+          mkdir out
+          ditto -c -k --keepParent "$P" out/ev-fx-3000-VST3-macOS.zip
+          cd out && shasum -a 256 *.zip | tee SHA256.txt
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ev-fx-3000-VST3-macOS
+          path: out/
+          if-no-files-found: error
